@@ -1,6 +1,7 @@
 package postgresql
 
 import (
+	"context"
 	"os"
 	"strconv"
 	"time"
@@ -114,67 +115,10 @@ func (b *PostgresBackend) Init() error {
 
 	b.DB.Mapper = reflectx.NewMapperFunc("json", sqlx.NameMapper)
 
-	_, err = b.DB.Exec(`
-CREATE OR REPLACE FUNCTION tags_to_tagvalues(jsonb) RETURNS text[]
-	AS 'SELECT array_agg(t->>1) FROM (SELECT jsonb_array_elements($1) AS t)s WHERE length(t->>0) = 1;'
-	LANGUAGE SQL
-	IMMUTABLE
-	RETURNS NULL ON NULL INPUT;
-
--- 专门用于 kind=1059 事件的标签提取函数
-CREATE OR REPLACE FUNCTION extract_k_tag_value(jsonb) RETURNS text
-	AS 'SELECT t->>1 FROM (SELECT jsonb_array_elements($1) AS t) s WHERE t->>0 = ''k'' LIMIT 1;'
-	LANGUAGE SQL
-	IMMUTABLE
-	RETURNS NULL ON NULL INPUT;
-
-CREATE OR REPLACE FUNCTION extract_p_tag_value(jsonb) RETURNS text
-	AS 'SELECT t->>1 FROM (SELECT jsonb_array_elements($1) AS t) s WHERE t->>0 = ''p'' LIMIT 1;'
-	LANGUAGE SQL
-	IMMUTABLE
-	RETURNS NULL ON NULL INPUT;
-
-CREATE TABLE IF NOT EXISTS event (
-  id text NOT NULL,
-  pubkey text NOT NULL,
-  created_at integer NOT NULL,
-  kind integer NOT NULL,
-  tags jsonb NOT NULL,
-  content text NOT NULL,
-  sig text NOT NULL,
-  expiration_at bigint,
-  ktag text,
-  ptag text,
-
-  tagvalues text[] GENERATED ALWAYS AS (tags_to_tagvalues(tags)) STORED
-);
-
--- 添加新列（如果不存在的话）
-ALTER TABLE event ADD COLUMN IF NOT EXISTS ktag text;
-ALTER TABLE event ADD COLUMN IF NOT EXISTS ptag text;
-
-CREATE UNIQUE INDEX IF NOT EXISTS ididx ON event USING btree (id text_pattern_ops);
-CREATE INDEX IF NOT EXISTS pubkeyprefix ON event USING btree (pubkey text_pattern_ops);
-CREATE INDEX IF NOT EXISTS timeidx ON event (created_at DESC);
-CREATE INDEX IF NOT EXISTS kindidx ON event (kind);
-CREATE INDEX IF NOT EXISTS kindtimeidx ON event(kind,created_at DESC);
-CREATE INDEX IF NOT EXISTS arbitrarytagvalues ON event USING gin (tagvalues);
-
-CREATE INDEX IF NOT EXISTS event_kind1059_ktag_created_idx
-ON event (ktag, created_at DESC)
-WHERE kind = 1059 AND ktag IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS event_kind1059_ptag_created_idx
-ON event (ptag, created_at DESC)
-WHERE kind = 1059 AND ptag IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS event_kind1059_ktag_ptag_created_idx
-ON event (ktag, ptag, created_at DESC)
-WHERE kind = 1059 AND ktag IS NOT NULL AND ptag IS NOT NULL;
-
-	`)
-
-	if err != nil {
+	// 建表 / 补列 / 建索引：先读系统目录确认，只对缺失项执行 DDL（见 migrate.go）。
+	// 原实现每次启动都执行整段 DDL，ALTER TABLE 即使列已存在也要拿 event 表的
+	// ACCESS EXCLUSIVE 锁，大表上 lock_timeout 内拿不到导致启动失败（mosavi-rn#2319）。
+	if _, err := b.ensureSchemaSteps(context.Background(), "event", eventSchemaSteps()); err != nil {
 		return err
 	}
 
