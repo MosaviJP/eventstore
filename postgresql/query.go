@@ -52,9 +52,9 @@ func (b *PostgresBackend) QueryEvents(ctx context.Context, filter nostr.Filter) 
 	}
 
 	if ctx == nil {
-		fmt.Printf("QueryEvents: context is nil for filter: %v%s\n", filter, traceSuffix(ctx))
+		fmt.Printf("QueryEvents: context is nil for filter: %s%s\n", filterSummary(filter), traceSuffix(ctx))
 	} else if ctx.Err() != nil {
-		fmt.Printf("QueryEvents: context error: %v for filter: %v%s\n", ctx.Err(), filter, traceSuffix(ctx))
+		fmt.Printf("QueryEvents: context error: %v for filter: %s%s\n", ctx.Err(), filterSummary(filter), traceSuffix(ctx))
 	}
 	rows, err := b.DB.QueryContext(ctx, query, params...)
 	if err != nil && err != sql.ErrNoRows {
